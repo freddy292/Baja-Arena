@@ -11,7 +11,7 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 
 static unsigned int __attribute__((aligned(16))) list[262144];
 typedef struct { unsigned int c; float x, y, z; } V;
-typedef struct { float x, y, z, yaw, hp, en; int punch, cool, dash, block, flash; } Bot;
+typedef struct { float x, y, z, yaw, hp, en; int punch, cool, dash, block, flash, charging; float ox, oz, walk; } Bot;
 typedef struct { float x, y, z, vx, vy, vz, r, dmg; int owner, life; } Shot;
 static Bot b[2];
 static Shot s[16];
@@ -22,6 +22,8 @@ static int cbThread(SceSize n, void *p) {
     sceKernelSleepThreadCB();
     return 0;
 }
+
+static void rect(float x, float y, float w, float h, unsigned int c);
 
 static void box(float x, float y, float z, float w, float h, float d, unsigned int col) {
     static const char idx[36] = {0,1,2,2,1,3, 4,6,5,5,6,7, 0,4,1,1,4,5,
@@ -50,19 +52,106 @@ static void place(float x, float y, float z, float yaw) {
     sceGumRotateY(yaw);
 }
 
-static void robot(Bot *r, unsigned int col) {
-    unsigned int dark = 0xff444444;
-    float reach = r->punch > 8 ? 0.9f : 0.0f;
-    if (r->flash) col = 0xffffffff;
+static int frame;
+
+static void glow(int on) {
+    if (on) {
+        sceGuEnable(GU_BLEND);
+        sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x00999999, 0x00ffffff);
+        sceGuDepthMask(GU_TRUE);
+    } else {
+        sceGuDisable(GU_BLEND);
+        sceGuDepthMask(GU_FALSE);
+    }
+}
+
+static void robot(Bot *r, unsigned int col, unsigned int trim) {
+    unsigned int dark = 0xff3a3432, metal = 0xffb8aaa0;
+    float moved = fabsf(r->x - r->ox) + fabsf(r->z - r->oz);
+    float swing, bob, reach = r->punch > 8 ? 0.9f : 0.0f;
+    int side;
+    r->ox = r->x;
+    r->oz = r->z;
+    if (moved > 0.01f && r->y < 0.1f) r->walk += 0.3f;
+    swing = moved > 0.01f && r->y < 0.1f ? sinf(r->walk) * 0.25f : 0;
+    bob = sinf(frame * 0.08f) * 0.04f;
+    if (r->flash) col = trim = 0xffffffff;
+
+    place(r->x, 0.02f, r->z, r->yaw);
+    box(0, 0, 0, 1.5f - r->y * 0.1f, 0.02f, 1.1f - r->y * 0.07f, 0xff181412);
+
     place(r->x, r->y, r->z, r->yaw);
-    box(-0.3f, 0.45f, 0, 0.35f, 0.9f, 0.4f, dark);
-    box(0.3f, 0.45f, 0, 0.35f, 0.9f, 0.4f, dark);
-    box(0, 1.4f, 0, 1.1f, 1.0f, 0.7f, col);
-    box(0, 2.2f, 0, 0.5f, 0.5f, 0.5f, col);
-    box(0, 2.25f, 0.27f, 0.35f, 0.12f, 0.05f, 0xff00ffff);
-    box(-0.75f, 1.4f, 0, 0.3f, 0.9f, 0.35f, dark);
-    box(0.75f, 1.4f, reach, 0.3f, 0.9f - reach * 0.6f, 0.35f + reach, dark);
-    if (r->block) box(0, 1.4f, 0.8f, 1.6f, 1.6f, 0.08f, 0xffffcc66);
+    for (side = -1; side <= 1; side += 2) {
+        float f = swing * side;
+        box(side*0.33f, 0.12f, f + 0.1f, 0.45f, 0.24f, 0.65f, col);
+        box(side*0.32f, 0.45f, f * 0.7f, 0.28f, 0.5f, 0.32f, metal);
+        box(side*0.32f, 0.68f, f * 0.5f + 0.1f, 0.36f, 0.22f, 0.36f, trim);
+        box(side*0.28f, 0.9f, f * 0.3f, 0.34f, 0.35f, 0.4f, dark);
+    }
+    box(0, 1.1f + bob, 0, 0.75f, 0.25f, 0.5f, metal);
+    box(0, 1.35f + bob, 0, 0.6f, 0.3f, 0.45f, dark);
+    box(0, 1.75f + bob, 0, 1.15f, 0.6f, 0.7f, col);
+    box(0, 1.6f + bob, 0.36f, 0.6f, 0.2f, 0.08f, trim);
+    box(0, 1.82f + bob, 0.38f, 0.24f, 0.24f, 0.06f, 0xff80ffff);
+    box(0, 2.32f + bob, 0, 0.46f, 0.42f, 0.46f, metal);
+    box(0, 2.56f + bob, 0, 0.52f, 0.14f, 0.52f, col);
+    box(0, 2.34f + bob, 0.25f, 0.36f, 0.1f, 0.04f, 0xff30ffff);
+    box(0, 2.72f + bob, 0.1f, 0.08f, 0.3f, 0.3f, trim);
+    for (side = -1; side <= 1; side += 2) {
+        float e = side > 0 ? reach : 0;
+        box(side*0.82f, 1.95f + bob, 0, 0.55f, 0.42f, 0.65f, col);
+        box(side*0.82f, 2.18f + bob, 0, 0.45f, 0.08f, 0.55f, trim);
+        box(side*0.85f, 1.55f + bob, e * 0.4f, 0.24f, 0.45f, 0.28f + e * 0.6f, metal);
+        box(side*0.87f, 1.15f + bob + e * 0.6f, e, 0.38f, 0.55f - e * 0.2f, 0.42f + e * 0.4f, col);
+        box(side*0.87f, 0.82f + bob + e * 0.8f, e * 1.4f, 0.28f, 0.22f, 0.3f, dark);
+        box(side*0.3f, 1.75f + bob, -0.5f, 0.32f, 0.75f, 0.3f, dark);
+    }
+
+    glow(1);
+    if (r->y > 0.1f || r->dash) {
+        float len = 0.5f + (frame % 3) * 0.15f;
+        for (side = -1; side <= 1; side += 2) {
+            box(side*0.3f, 1.3f - len / 2, -0.5f, 0.22f, len, 0.22f, 0xff1070ff);
+            box(side*0.3f, 1.25f, -0.5f, 0.14f, 0.3f, 0.14f, 0xff80ffff);
+        }
+    }
+    if (r->charging)
+        for (side = 0; side < 8; side++) {
+            float t = side * 0.785f + frame * 0.1f;
+            float h = ((frame * 3 + side * 11) % 40) / 14.0f;
+            box(cosf(t), h, sinf(t), 0.1f, 0.6f, 0.1f, 0xff30d0ff);
+        }
+    if (r->block) box(0, 1.4f, 0.85f, 1.8f, 2.0f, 0.06f, 0xff804020);
+    glow(0);
+}
+
+static void scenery(void) {
+    int i, j;
+    place(0, 0, 0, 0);
+    box(0, -1.2f, 0, 70, 0.2f, 70, 0xff241818);
+    for (i = 0; i < 8; i++)
+        for (j = 0; j < 8; j++)
+            box(i*3.2f - 11.2f, -0.25f, j*3.2f - 11.2f, 3.05f, 0.5f, 3.05f,
+                (i + j) & 1 ? 0xff605450 : 0xff4a403c);
+    box(0, -0.4f, 0, 25.5f, 0.5f, 25.5f, 0xffc0a000);
+    for (i = 0; i < 24; i++) {
+        float t = i * 0.2618f, h = 4 + (i * 7) % 9;
+        place(cosf(t) * 25, -1, sinf(t) * 25, 1.5708f - t);
+        box(0, h / 2, 0, 3.5f, h, 3, i & 1 ? 0xff503028 : 0xff402430);
+        box(0, h + 0.15f, 0, 3.6f, 0.2f, 3.1f, i % 3 ? 0xffff40c0 : 0xffffd020);
+        for (j = 1; j < h - 1; j += 2)
+            box((i + j) % 3 - 1.0f, j, -1.55f, 0.6f, 0.7f, 0.05f, 0xff60e0ff);
+    }
+}
+
+static void sky(void) {
+    int i;
+    sceGuDisable(GU_DEPTH_TEST);
+    for (i = 0; i < 17; i++)
+        rect(0, i * 16, 480, 16, 0xff000000 | ((60 + i*5) << 16) | ((10 + i*4) << 8) | (20 + i*12));
+    for (i = 0; i < 50; i++)
+        rect((i * 97) % 480, (i * 53) % 100, 2, 2, 0xffffffff);
+    sceGuEnable(GU_DEPTH_TEST);
 }
 
 static void rect(float x, float y, float w, float h, unsigned int c) {
@@ -147,6 +236,7 @@ static void update(SceCtrlData *p, unsigned int hit) {
 
     me->block = (p->Buttons & PSP_CTRL_RTRIGGER) != 0;
     charge = (p->Buttons & PSP_CTRL_LTRIGGER) && !me->block;
+    me->charging = charge;
     if (charge) me->en += 0.6f;
     if (hit & PSP_CTRL_TRIANGLE) fire(0, charge && me->en >= 100);
     if ((hit & PSP_CTRL_SQUARE) && !me->block) punch(0);
@@ -156,6 +246,7 @@ static void update(SceCtrlData *p, unsigned int hit) {
 
     ai->block = dist < 3 && rand() % 100 < 15;
     charge = ai->en < 30 && dist > 5;
+    ai->charging = charge;
     if (charge) ai->en += 0.5f;
     if (!ai->block && dist < 2.2f && rand() % 100 < 4) punch(1);
     if (dist > 4 && rand() % 100 < 2) fire(1, ai->en >= 100);
@@ -188,6 +279,8 @@ static void draw(void) {
     sceGuClearColor(0xff402010);
     sceGuClearDepth(0);
     sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
+    frame++;
+    sky();
     sceGuEnable(GU_DEPTH_TEST);
     sceGumMatrixMode(GU_PROJECTION);
     sceGumLoadIdentity();
@@ -196,17 +289,27 @@ static void draw(void) {
     sceGumLoadIdentity();
     sceGumLookAt(&eye, &at, &up);
 
-    place(0, 0, 0, 0);
-    for (i = 0; i < 8; i++)
-        for (j = 0; j < 8; j++)
-            box(i*3.2f - 11.2f, -0.25f, j*3.2f - 11.2f, 3.2f, 0.5f, 3.2f,
-                (i + j) & 1 ? 0xff707070 : 0xff505050);
-    robot(&b[0], 0xffff8020);
-    robot(&b[1], 0xff2030e0);
+    scenery();
+    robot(&b[0], 0xffe06818, 0xff20d8ff);
+    robot(&b[1], 0xff2828d0, 0xffd0d0d0);
+    glow(1);
     for (i = 0; i < 16; i++) if (s[i].life) {
-        place(s[i].x, s[i].y, s[i].z, s[i].life * 0.3f);
-        box(0, 0, 0, s[i].r, s[i].r, s[i].r, s[i].owner ? 0xff4060ff : 0xffffee40);
+        unsigned int col = s[i].owner ? 0xff2030ff : 0xffff9020;
+        for (j = 0; j < 4; j++) {
+            float r = s[i].r * (1 - j * 0.18f);
+            place(s[i].x - s[i].vx*j, s[i].y - s[i].vy*j, s[i].z - s[i].vz*j, frame * 0.4f + j);
+            box(0, 0, 0, r, r, r, col);
+            if (!j) box(0, 0, 0, r * 1.7f, r * 0.5f, r * 1.7f, col);
+        }
     }
+    for (i = 0; i < 2; i++) if (b[i].flash) {
+        place(b[i].x, b[i].y + 1.6f, b[i].z, 0);
+        for (j = 0; j < 8; j++) {
+            float t = j * 0.785f, r = (7 - b[i].flash) * 0.25f + 0.3f;
+            box(cosf(t) * r, sinf(t) * r, 0, 0.2f, 0.2f, 0.2f, 0xff40e0ff);
+        }
+    }
+    glow(0);
 
     sceGuDisable(GU_DEPTH_TEST);
     for (i = 0; i < 2; i++) {
